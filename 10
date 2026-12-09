@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         link 4m (Groq) v4.1 (Stay/Safari)
 // @namespace    http://tampermonkey.net/
-// @version      4.1
+// @version      4.2
 // @description  v4 - Lấy URL từ "Bước 1: Copy link" (so sánh với ảnh), kéo chậm khi có .whatoncode (cả click 1 & 2), click "Click vào đây để tiếp tục" đúng 1 lần
 // @match        https://nhapma.com/*
 // @match        https://www.google.com/url*
