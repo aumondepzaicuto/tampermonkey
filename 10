@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         link 4m (Groq) v4.6 (Stay/Safari)
+// @name         link 4m (Groq) v4.7 (Stay/Safari)
 // @namespace    http://tampermonkey.net/
-// @version      4.6
+// @version      4.7
 // @description  v4 - Lấy URL từ "Bước 1: Copy link" (so sánh với ảnh), kéo chậm khi có .whatoncode (cả click 1 & 2), click "Click vào đây để tiếp tục" đúng 1 lần
 // @match        https://nhapma.com/*
 // @match        https://www.google.com/url*
@@ -35,6 +35,7 @@
     const IMG_MAP_KEY      = 'nhapma_img_map_v1';
     const COUNTDOWN_KEY    = 'nhapma_countdown_end_v1';
     const CODE_KEY         = 'nhapma_pending_code_v1';
+    const ACK_KEY          = 'nhapma_code_ack_v1';
     const TARGET_STATE_KEY = 'nhapma_target_click_state_v1';
 
     // Cấu hình kéo chậm khi có "Vui lòng chờ Xs"
@@ -184,23 +185,28 @@
 
     // GM storage tương thích Stay (GM_* hoặc GM.*)
     async function gmGet(key, def) {
+        // GM.getValue (async) hỏi thẳng background → thấy được giá trị do TAB KHÁC vừa ghi
+        try {
+            if (typeof GM !== 'undefined' && GM.getValue) {
+                const v = await GM.getValue(key, def);
+                if (v !== undefined && v !== null && v !== '' && v !== def) return v;
+            }
+        } catch (_) {}
         try {
             if (typeof GM_getValue === 'function') {
                 const v = GM_getValue(key, def);
                 return (v && typeof v.then === 'function') ? await v : v;
             }
-            if (typeof GM !== 'undefined' && GM.getValue) return await GM.getValue(key, def);
         } catch (_) {}
         return def;
     }
     async function gmSet(key, val) {
+        try { if (typeof GM !== 'undefined' && GM.setValue) await GM.setValue(key, val); } catch (_) {}
         try {
             if (typeof GM_setValue === 'function') {
                 const r = GM_setValue(key, val);
                 if (r && typeof r.then === 'function') await r;
-                return;
             }
-            if (typeof GM !== 'undefined' && GM.setValue) await GM.setValue(key, val);
         } catch (_) {}
     }
 
@@ -1131,37 +1137,41 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
     // ─── CODE LISTENER ────────────────────────────────────────────────────
     function startCodeListener(setStatus, autoBar) {
         localStorage.removeItem(CODE_KEY);
-        if (typeof GM_addValueChangeListener === 'function') {
-            GM_addValueChangeListener(CODE_KEY, (name, oldValue, newValue) => {
-                if (!newValue) return;
-                localStorage.removeItem(CODE_KEY);
-                if (autoBar) { autoBar.style.display = 'block'; autoBar.textContent = `Code: ${newValue}`; }
-                if (setStatus) setStatus(`Code: ${newValue}`, 'ok');
-                autoFillCode(newValue, setStatus, autoBar);
-            });
-        }
-        if (typeof GM_addValueChangeListener !== 'function') {
-            setInterval(async () => {
-                const v = await gmGet(CODE_KEY, '');
-                if (!v) return;
-                await gmSet(CODE_KEY, '');
-                if (autoBar) { autoBar.style.display = 'block'; autoBar.textContent = `Code: ${v}`; }
-                if (setStatus) setStatus(`Code: ${v}`, 'ok');
-                autoFillCode(v, setStatus, autoBar);
-            }, 1000);
-        }
-        window.addEventListener('storage', async e => {
-            if (e.key !== CODE_KEY || !e.newValue) return;
-            const code = e.newValue; localStorage.removeItem(CODE_KEY);
+        let lastTs = 0;
+        const handle = async (raw) => {
+            if (!raw) return;
+            let code = '', ts = 0;
+            try { const o = typeof raw === 'string' && raw[0] === '{' ? JSON.parse(raw) : { code: String(raw), ts: Date.now() }; code = o.code; ts = o.ts || Date.now(); }
+            catch (_) { code = String(raw); ts = Date.now(); }
+            if (!code || ts <= lastTs) return;
+            if (Date.now() - ts > 10 * 60 * 1000) return;   // mã quá cũ (>10 phút) bỏ qua
+            lastTs = ts;
+            await gmSet(ACK_KEY, String(ts));               // báo cho tab phụ: đã nhận → nó đóng được
+            await gmSet(CODE_KEY, '');
             if (autoBar) { autoBar.style.display = 'block'; autoBar.textContent = `Code: ${code}`; }
             if (setStatus) setStatus(`Code: ${code}`, 'ok');
-            await autoFillCode(code, setStatus, autoBar);
+            autoFillCode(code, setStatus, autoBar);
+        };
+        const poll = async () => { try { await handle(await gmGet(CODE_KEY, '')); } catch (_) {} };
+
+        // Listener của Stay có thể tồn tại nhưng không bắn → KHÔNG dựa vào nó, luôn poll
+        if (typeof GM_addValueChangeListener === 'function') {
+            try { GM_addValueChangeListener(CODE_KEY, (n, o, v) => handle(v)); } catch (_) {}
+        }
+        setInterval(poll, 1000);
+        // Quay lại tab là kiểm tra ngay (tab nền bị Safari làm chậm timer)
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+        window.addEventListener('focus', poll);
+        window.addEventListener('pageshow', poll);
+
+        window.addEventListener('storage', e => {
+            if (e.key !== CODE_KEY || !e.newValue) return;
+            const c = e.newValue; localStorage.removeItem(CODE_KEY);
+            handle(JSON.stringify({ code: c, ts: Date.now() }));
         });
         window.addEventListener('message', e => {
             if (!e.data || e.data.type !== 'OCR_CODE' || !e.data.code) return;
-            const code = e.data.code;
-            localStorage.setItem(CODE_KEY, code);
-            window.dispatchEvent(new StorageEvent('storage', { key: CODE_KEY, newValue: code, storageArea: localStorage }));
+            handle(JSON.stringify({ code: e.data.code, ts: Date.now() }));
         });
     }
 
@@ -1171,7 +1181,10 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         log('Đang điền mã...');
         const inp = document.querySelector('input[name="password"]')
                  || document.querySelector('input[name="code"][data-v-9b370738]')
-                 || document.querySelector('input[name="code"]');
+                 || document.querySelector('input[name="code"]')
+                 || [...document.querySelectorAll('input')].find(i => /nh[ậa]p\s*m[ãa]/i.test((i.placeholder || '').normalize('NFC')))
+                 || [...document.querySelectorAll('input[type="text"],input:not([type])')]
+                        .find(i => i.id !== 'ocr-url-box-nm' && i.offsetParent !== null && !i.closest('#ocr-shell-nm'));
         if (!inp) { log('Không tìm thấy ô mã', 'err'); return; }
         const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
         setter.call(inp, code);
@@ -1259,6 +1272,8 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         fire('mouseup', MouseEvent);
         if (typeof target.click === 'function') target.click();
         else fire('click', MouseEvent);
+        // Lớp phủ che nút (target không thuộc nút) → bắn thêm vào chính nút
+        if (target !== el && !el.contains(target)) { try { el.click(); } catch (_) {} }
     }
 
     function showToast(msg) {
@@ -1351,7 +1366,7 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
 
     // Nhận diện "Vui lòng chờ Xs (1/2)" hoặc (2/2), kéo lên / kéo xuống
     function getWhatOnCountdown() {
-        const CDN_RE = /Vui\s*l\S{1,3}ng\s*ch\S{1,2}\s*(\d+)\s*s/i;
+        const CDN_RE = /(?:Vui\s*l\S{1,3}ng\s*ch\S{1,2}|L\S{1,2}y\s*m\S{1,2}\s*sau)\s*(\d+)\s*s/i;   // "Vui lòng chờ 50s" hoặc "Lấy mã sau 5s"
         const dirOf = t => /kéo\s*xuống|scroll\s*down/i.test(t) ? 'down'
                          : /kéo\s*lên|scroll\s*up/i.test(t)     ? 'up' : 'down';
 
@@ -1411,13 +1426,39 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         return null;
     }
 
-    function sendCodeToMenu(code) {
-        if (!code) return;
+    function copyCodeBestEffort(code) {
         try { GM_setClipboard(code); } catch (_) {}
-        gmSet(CODE_KEY, code);
+        try { navigator.clipboard && navigator.clipboard.writeText(code).catch(() => {}); } catch (_) {}
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = code; ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
+            document.body.appendChild(ta); ta.focus(); ta.select();
+            document.execCommand('copy'); ta.remove();
+        } catch (_) {}
+    }
+    function sendCodeToMenu(code) {
+        if (!code) return 0;
+        const ts = Date.now();
+        copyCodeBestEffort(code);
+        gmSet(CODE_KEY, JSON.stringify({ code, ts }));
         try {
             if (window.opener && !window.opener.closed) window.opener.postMessage({ type: 'OCR_CODE', code }, '*');
         } catch (_) {}
+        return ts;
+    }
+    // Hiện mã to + nút COPY (chạm tay thì Safari cho copy)
+    function showCodeCard(code) {
+        let c = document.getElementById('nhapma-codecard-v1'); if (c) c.remove();
+        c = document.createElement('div'); c.id = 'nhapma-codecard-v1';
+        c.style.cssText = 'position:fixed;top:30%;left:50%;transform:translateX(-50%);z-index:2147483647;background:#0d0d1a;border:2px solid #00e676;border-radius:14px;padding:16px 22px;text-align:center;color:#fff;font:700 15px/1.5 -apple-system,sans-serif;box-shadow:0 8px 40px rgba(0,0,0,.8);min-width:240px;';
+        c.innerHTML = `<div style="font-size:12px;color:#aaa;margin-bottom:6px">Chưa gửi được về tab link4m</div>
+            <div style="font-size:30px;letter-spacing:3px;color:#00e676;margin:6px 0">${code}</div>
+            <button id="nm-copy-btn" style="margin-top:8px;padding:10px 22px;border-radius:8px;border:0;background:#ff6600;color:#fff;font-weight:700;font-size:15px">COPY MÃ</button>`;
+        document.body.appendChild(c);
+        c.querySelector('#nm-copy-btn').onclick = () => {
+            copyCodeBestEffort(code);
+            c.querySelector('#nm-copy-btn').textContent = 'ĐÃ COPY ✓';
+        };
     }
 
     // Chờ sau khi click: nếu chưa có hiệu lực → click lại tối đa 3 lần,
@@ -1480,8 +1521,8 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
 
         const secondClick = sessionStorage.getItem(TARGET_STATE_KEY) === 'clicked';
 
-        showToast('Tab đích tải, chờ 8s...');
-        await workerSleep(8000, remMs => showToast(`⏳ Khởi động ${Math.ceil(remMs/1000)}s...`));
+        showToast('Tab đích tải, chờ 2s...');
+        await workerSleep(2000, remMs => showToast(`⏳ Khởi động ${Math.ceil(remMs/1000)}s...`));
 
         let button = null;
         for (let i = 0; i < 90; i++) {
@@ -1536,11 +1577,23 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         sessionStorage.removeItem(TARGET_STATE_KEY);
         if (!code) { showToast('Không tìm thấy Mã KM!'); return; }
 
-        sendCodeToMenu(code);
-        showToast(`Mã KM: ${code}\nĐã gửi về menu. Đóng tab sau 3s...`);
-        await workerSleep(3000);
-        window.close();
-        showToast(`Mã KM: ${code}\nĐã gửi. Quay lại tab link4m (tab này tự đóng được thì đóng tay)`);
+        const sentTs = sendCodeToMenu(code);
+        // Chờ tab link4m xác nhận đã nhận (ack). Tab link4m đang nền nên có thể chậm tới khi bạn quay lại.
+        let acked = false;
+        for (let i = 0; i < 40 && !acked; i++) {   // tối đa ~20s
+            showToast(`Mã KM: ${code}\nĐã gửi về tab link4m, chờ xác nhận... ${i / 2 | 0}s\n(quay lại tab link4m để nó nhận mã)`);
+            const a = await gmGet(ACK_KEY, '');
+            if (String(a) === String(sentTs)) acked = true;
+            else await workerSleep(500);
+        }
+        if (acked) {
+            showToast(`Mã KM: ${code}\n✅ Tab link4m đã nhận. Đóng tab...`);
+            await workerSleep(1000);
+            window.close();
+            showToast(`Mã KM: ${code}\n✅ Đã gửi xong. Tự đóng tab này (nếu chưa đóng)`);
+        } else {
+            showCodeCard(code);   // không gửi được → để tab mở + hiện mã/nút COPY để bạn dán tay
+        }
     }
 
     // ─── ENTRY POINT ──────────────────────────────────────────────────────
