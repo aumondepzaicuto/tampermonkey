@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         link 4m (Groq) v4.1 (Stay/Safari)
+// @name         link 4m (Groq) v4.3 (Stay/Safari)
 // @namespace    http://tampermonkey.net/
 // @version      4.3
 // @description  v4 - Lấy URL từ "Bước 1: Copy link" (so sánh với ảnh), kéo chậm khi có .whatoncode (cả click 1 & 2), click "Click vào đây để tiếp tục" đúng 1 lần
@@ -27,7 +27,7 @@
     'use strict';
 
     // ─── CONFIG ───────────────────────────────────────────────────────────
-    const GROQ_API_KEY    = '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';   // ← dán key mới (đã đổi) vào đây
+    const GROQ_API_KEY    = 'DAN_KEY_GROQ_MOI_VAO_DAY';   // ← dán key mới (đã đổi) vào đây
     const GROQ_BASE       = 'https://api.groq.com/openai/v1';
     const TARGET_SELECTOR = 'p.text-center[style*="padding-bottom:30px"] img[src*="https://img.link4m.net/uploads/advertiser/worigin/"]';
 
@@ -43,14 +43,16 @@
 
     // ─── GROQ MODELS ──────────────────────────────────────────────────────
     const PRIORITY_VISION_MODELS = [
+        'qwen/qwen3.8-27b',
+        'qwen/qwen3.6-27b',
         'meta-llama/llama-4-maverick-17b-128e-instruct',
         'meta-llama/llama-4-scout-17b-16e-instruct',
         'llama-3.2-90b-vision-preview',
         'llama-3.2-11b-vision-preview',
     ];
-    const VISION_RE  = /vision|llama-4|scout|maverick|-vl|vl-|pixtral|multimodal|llava|gemma-?3/i;
+    const VISION_RE  = /vision|llama-4|scout|maverick|-vl|vl-|pixtral|multimodal|llava|gemma-?3|qwen3\.[5-9]|muse-spark/i;
     const EXCLUDE_RE = /whisper|guard|tts|playai|orpheus|embed|safeguard|transcri/i;
-    const TRY_ALL_MODELS_FALLBACK = true;
+    const TRY_ALL_MODELS_FALLBACK = false;   // model text-only báo 'content must be a string' → tắt
     const PARALLEL_MODELS = 3;
     const MAX_IMAGE_BYTES = 3.5 * 1024 * 1024;
 
@@ -342,11 +344,11 @@
     function isValidURL(u) {
         if (!u || u.length < 10) return false;
         if (!/^https?:\/\//i.test(u)) return false;
-        if (!/https?:\/\/[a-zA-Z0-9\-]{2,}\.[a-zA-Z]{2,}/i.test(u)) return false;
+        if (!/https?:\/\/[a-zA-Z0-9\-]{1,}\.[a-zA-Z]{2,}/i.test(u)) return false;
         if (/\.\.\.|localhost|127\.|192\.168\./.test(u)) return false;
         const domain = u.replace(/^https?:\/\//i, '').split('/')[0];
         const parts  = domain.split('.');
-        if (parts.length < 2 || parts[0].length < 2) return false;
+        if (parts.length < 2 || parts[parts.length - 2].length < 2) return false;   // cho phép subdomain 1 ký tự như m.xxx.com
         if (/[^a-zA-Z0-9\-\.]/.test(domain)) return false;
         return TLD_LIST.includes(parts[parts.length - 1].toLowerCase());
     }
@@ -429,6 +431,35 @@
         const n = u => u.toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/\/+$/, '');
         const na = n(a), nb = n(b);
         return na === nb || na.startsWith(nb) || nb.startsWith(na);
+    }
+
+    // Biến thể trang: "Bước 2: Gõ từ khoá tìm kiếm: betreward1000.com" (chữ đỏ, không có nút copy)
+    function getSearchKeywordURL() {
+        const DOM = '((?:https?:\\/\\/)?(?:[a-z0-9-]+\\.)+[a-z]{2,}(?:\\/[^\\s]*)?)';
+        const re = new RegExp('g[õo]\\s*t[ừu]\\s*kh\\S{2,3}(?:\\s*t[ìi]m\\s*ki[ếe]m)?\\s*:?\\s*' + DOM, 'i');
+        const good = u => { const c = cleanURL(u); return (isValidURL(c) && !/google\./i.test(c)) ? c : null; };
+        for (const el of document.querySelectorAll('p,li,div,td')) {
+            const t = (el.textContent || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+            if (t.length < 8 || t.length > 250) continue;
+            const m = t.match(re);
+            if (m) { const g = good(m[1]); if (g) return g; }
+        }
+        // Dự phòng: phần tử chữ ĐỎ chỉ chứa mỗi domain (bỏ google.com)
+        const domRe = /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/\S*)?$/i;
+        for (const el of document.querySelectorAll('strong,b,span,font,em,a,p')) {
+            const t = (el.textContent || '').trim();
+            if (t.length < 4 || t.length > 80 || !domRe.test(t)) continue;
+            const col = (getComputedStyle(el).color || '').replace(/\s/g, '');
+            if (/^rgb\((2[0-5]\d|1[89]\d),(\d{1,2}|1[0-2]\d),(\d{1,2}|1[0-2]\d)\)$/.test(col)) {
+                const g = good(t); if (g) return g;
+            }
+        }
+        return null;
+    }
+    function getPageHint() {
+        const c = getStep1URL();         if (c) return { url: c, kind: 'copy' };
+        const k = getSearchKeywordURL(); if (k) return { url: k, kind: 'keyword' };
+        return null;
     }
 
     // ─── URL EXTRACTOR TỪ RESPONSE AI ────────────────────────────────────
@@ -642,13 +673,16 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         }
 
         // ── Trang LINK4M: đọc "Bước 1" ──
-        const step1URL  = isOnLink4m ? getStep1URL() : null;
+        const hintInfo  = isOnLink4m ? getPageHint() : null;
+        const step1URL  = hintInfo ? hintInfo.url : null;
+        const hintKind  = hintInfo ? hintInfo.kind : null;
+        const hintLabel = hintKind === 'keyword' ? 'Từ khoá' : 'Bước 1';
         const targetImg = isOnLink4m ? findTargetImage() : null;
 
         // Không có ảnh mà có Bước 1 → dùng luôn, khỏi quét
         if (isOnLink4m && step1URL && !targetImg) {
             urlBox.value = step1URL;
-            setStatus('✅ Không có ảnh, lấy từ Bước 1: ' + step1URL, 'ok');
+            setStatus(`✅ Không có ảnh, lấy từ ${hintLabel}: ${step1URL}`, 'ok');
             showCandidates([step1URL]);
             if (autoOpen) _triggerAutoOpen(step1URL);
             return;
@@ -657,18 +691,25 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         // Có Bước 1 + có ảnh → so sánh
         const finishWithStep1 = (ocrURL, imgSrc, fromCache) => {
             if (!step1URL) return false;
-            urlBox.value = step1URL;
-            if (sameURL(ocrURL, step1URL)) {
-                setStatus(`✅ Khớp (${fromCache ? 'cache' : 'AI'} = Bước 1): ${step1URL}`, 'ok');
-                showCandidates([step1URL]);
+            const src = fromCache ? 'cache' : 'AI';
+            const hostOf = u => { try { return new URL(/^https?:/i.test(u) ? u : 'https://' + u).hostname.toLowerCase().replace(/^www\./, ''); } catch (_) { return ''; } };
+            const oh = hostOf(ocrURL), hh = hostOf(step1URL);
+            let chosen = step1URL, ok = false;
+            if (sameURL(ocrURL, step1URL)) ok = true;
+            else if (hintKind === 'keyword' && oh && hh && (oh === hh || oh.endsWith('.' + hh)) && isValidURL(ocrURL)) {
+                chosen = ocrURL; ok = true;   // ảnh cụ thể hơn (vd m.betreward1000.com ⊃ betreward1000.com)
+            }
+            urlBox.value = chosen;
+            if (ok) {
+                setStatus(`✅ Khớp (${src} ~ ${hintLabel}): ${chosen}`, 'ok');
+                showCandidates(chosen === step1URL ? [chosen] : [chosen, step1URL]);
             } else {
-                // Bước 1 là text thật trong HTML → đáng tin hơn OCR
-                setStatus(`⚠️ Lệch! Bước 1: ${step1URL} | Ảnh: ${ocrURL} → dùng Bước 1`, 'ok');
+                setStatus(`⚠️ Lệch! ${hintLabel}: ${step1URL} | Ảnh: ${ocrURL} → dùng ${hintLabel}`, 'ok');
                 showCandidates([step1URL, ocrURL]);
-                if (imgSrc) saveImgURL(imgSrc, step1URL, 1);   // sửa luôn cache sai
+                if (imgSrc && hintKind === 'copy') saveImgURL(imgSrc, step1URL, 1);   // sửa cache sai
             }
             if (imgSrc && window._ocrUI) window._ocrUI.selectedImgKey = normKey(imgSrc);
-            if (autoOpen) _triggerAutoOpen(step1URL);
+            if (autoOpen) _triggerAutoOpen(chosen);
             return true;
         };
 
@@ -697,7 +738,7 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         if (!img) {
             if (step1URL) {
                 urlBox.value = step1URL;
-                setStatus('✅ Lấy từ Bước 1: ' + step1URL, 'ok');
+                setStatus(`✅ Lấy từ ${hintLabel}: ${step1URL}`, 'ok');
                 if (autoOpen) _triggerAutoOpen(step1URL);
                 return;
             }
@@ -1181,9 +1222,19 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
 
     function simClick(el) {
         if (!el) return;
-        el.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' }); el.focus();
-        ['pointerdown','mousedown','pointerup','mouseup'].forEach(ev =>
-            el.dispatchEvent(new (ev.startsWith('pointer') ? PointerEvent : MouseEvent)(ev, { bubbles: true, cancelable: true })));
+        try { el.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' }); } catch (_) {}
+        try { el.focus({ preventScroll: true }); } catch (_) {}
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0 };
+        const fire = (type, Ctor, extra) => {
+            try { el.dispatchEvent(new Ctor(type, Object.assign({}, base, extra || {}))); } catch (_) {}
+        };
+        fire('pointerover',  PointerEvent, { pointerType: 'touch', isPrimary: true });
+        fire('pointerdown',  PointerEvent, { pointerType: 'touch', isPrimary: true, buttons: 1 });
+        fire('mousedown',    MouseEvent,   { buttons: 1 });
+        fire('pointerup',    PointerEvent, { pointerType: 'touch', isPrimary: true });
+        fire('mouseup',      MouseEvent);
         el.click();
     }
 
@@ -1198,23 +1249,81 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
     }
 
     // ─── FLOW TAB PHỤ (trang đích được mở bởi script) ────────────────────
+    // Bỏ dấu + hoa: "LẤY MÃ" / "Lấy mã" / "LAY MA" đều thành "LAY MA"
+    const _strip = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd').replace(/\s+/g, ' ').trim().toUpperCase();
+    const GETCODE_RE = /\bLAY\s*MA\b/;
+    const CLICKABLE_SEL = 'button,a,[role="button"],[onclick],input[type="button"],input[type="submit"]';
+
+    function _isVisible(el) {
+        try {
+            const r = el.getBoundingClientRect();
+            if (r.width < 2 || r.height < 2) return false;
+            const cs = getComputedStyle(el);
+            return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';
+        } catch (_) { return false; }
+    }
+    function _isDisabled(el) {
+        return !!el.disabled || el.getAttribute('aria-disabled') === 'true'
+            || /(^|\s)disabled(\s|$)/.test(String(el.className && el.className.baseVal !== undefined ? el.className.baseVal : el.className || ''));
+    }
+    function _clickableAncestor(el) {
+        let n = el;
+        for (let i = 0; i < 6 && n && n !== document.body; i++) {
+            try {
+                if (n.matches(CLICKABLE_SEL) || getComputedStyle(n).cursor === 'pointer') return n;
+            } catch (_) {}
+            n = n.parentElement;
+        }
+        return el;
+    }
+    function _allDocs() {
+        const docs = [document];
+        for (const f of document.querySelectorAll('iframe')) {
+            try { if (f.contentDocument && f.contentDocument.body) docs.push(f.contentDocument); } catch (_) {}
+        }
+        return docs;
+    }
+
     function findLink4mGetCodeButton() {
-        return [...document.querySelectorAll('button')].find(btn => {
-            if (btn.disabled) return false;
-            const rect = btn.getBoundingClientRect();
-            if (rect.width === 0 || rect.height === 0) return false;
-            const text = (btn.innerText || btn.textContent || '').replace(/\s+/g,' ').trim().toUpperCase();
-            const spanText = [...btn.querySelectorAll('span')]
-                .map(s => (s.innerText || s.textContent || '').replace(/\s+/g,' ').trim().toUpperCase())
-                .join(' ');
-            const hasText = text.includes('LẤY MÃ') || spanText.includes('LẤY MÃ')
-                         || text.includes('LAY MA') || spanText.includes('LAY MA');
-            if (!hasText) return false;
-            const hasIcon = [...btn.querySelectorAll('img')].some(img =>
-                /website-analytics\.net.*icon-x64\.png|s1\.what-on\.com.*icon-x64\.png/i.test(img.src || img.currentSrc || '')
-            );
-            return hasIcon || !!btn.querySelector('span');
-        }) || null;
+        const cands = new Set();
+        for (const doc of _allDocs()) {
+            // 1) phần tử nhỏ có chữ "LẤY MÃ" (bất kể là button/a/div/span, bất kể dấu)
+            for (const el of doc.querySelectorAll(CLICKABLE_SEL + ',div,span,p,strong,b')) {
+                const t = _strip(el.textContent);
+                if (!t || t.length > 40 || !GETCODE_RE.test(t)) continue;
+                const target = _clickableAncestor(el);
+                if (_isVisible(target) && !_isDisabled(target)) cands.add(target);
+            }
+            // 2) dự phòng: nút có icon website-analytics / what-on (kể cả khi chữ nằm trong ảnh)
+            for (const img of doc.querySelectorAll('img')) {
+                if (!/website-analytics\.net|what-on\.com/i.test(img.src || img.currentSrc || '')) continue;
+                const target = _clickableAncestor(img);
+                if (target !== img && _isVisible(target) && !_isDisabled(target) && target.matches(CLICKABLE_SEL)) cands.add(target);
+            }
+        }
+        if (!cands.size) return null;
+        const rank = el => {
+            const tag = el.tagName;
+            const pri = (tag === 'BUTTON' || tag === 'A') ? 0 : el.matches('[role="button"],[onclick]') ? 1 : 2;
+            const r = el.getBoundingClientRect();
+            return pri * 1e9 + r.width * r.height;   // ưu tiên button/a, rồi phần tử nhỏ nhất
+        };
+        return [...cands].sort((x, y) => rank(x) - rank(y))[0];
+    }
+
+    // Hiện trên toast những nút đang thấy để biết vì sao không tìm ra
+    function describeClickables() {
+        const out = [];
+        for (const doc of _allDocs()) {
+            for (const el of doc.querySelectorAll('button,a,[role="button"]')) {
+                if (!_isVisible(el)) continue;
+                const t = _strip(el.textContent).slice(0, 16) || ('<' + el.tagName.toLowerCase() + '>');
+                out.push(t);
+                if (out.length >= 6) break;
+            }
+        }
+        return `btn/a: ${out.join(' | ') || '(không có)'} · iframe: ${document.querySelectorAll('iframe').length}`;
     }
 
     // Nhận diện "Vui lòng chờ Xs (1/2)" hoặc (2/2), kéo lên / kéo xuống
@@ -1299,26 +1408,37 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         await workerSleep(8000, remMs => showToast(`⏳ Khởi động ${Math.ceil(remMs/1000)}s...`));
 
         let button = null;
-        for (let i = 0; i < 60; i++) {
+        for (let i = 0; i < 90; i++) {
             button = findLink4mGetCodeButton();
             if (button) break;
+            // Nút thường nằm cuối bài → kéo xuống đáy để nó hiện (trừ lúc đang có countdown thì watcher lo)
+            if (i % 3 === 0 && !getWhatOnCountdown()) {
+                try { window.scrollTo({ top: document.documentElement.scrollHeight, left: 0, behavior: 'auto' }); } catch (_) {}
+            }
+            showToast(`Chờ nút LẤY MÃ... (${i + 1}/90)\n${describeClickables()}`);
             await workerSleep(1000);
-            showToast(`Chờ nút LẤY MÃ... (${i + 1}/60)`);
         }
-        if (!button) { showToast('Không tìm thấy nút LẤY MÃ!'); return; }
+        if (!button) { showToast('❌ Không tìm thấy nút LẤY MÃ\n' + describeClickables()); return; }
 
+        showToast('✅ Thấy nút LẤY MÃ → đang click...');
+        await workerSleep(500);
         simClick(button);
         await workerSleep(1500);
 
         if (!secondClick) {
             // Lần 1: đọc countdown, chờ (watcher tự kéo), rồi reload
             sessionStorage.setItem(TARGET_STATE_KEY, 'clicked');
-            let countdownSec = 0;
+            let countdownSec = 0, reclicks = 0;
             for (let attempt = 0; attempt < 60; attempt++) {
                 const w = getWhatOnCountdown();
                 if (w) { countdownSec = w.seconds; break; }
                 const found = getCountdownData();
                 if (found) { countdownSec = found.sec; break; }
+                // 5s mà chưa có đếm ngược và nút vẫn còn → click chưa ăn, thử lại (tối đa 3 lần)
+                if (attempt > 0 && attempt % 10 === 0 && reclicks < 3) {
+                    const again = findLink4mGetCodeButton();
+                    if (again) { reclicks++; showToast(`Chưa thấy đếm ngược → click lại (${reclicks}/3)`); simClick(again); }
+                }
                 await workerSleep(500);
             }
             if (!countdownSec) { showToast('Không đọc được countdown!'); return; }
