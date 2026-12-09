@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         link 4m (Groq) v4.4 (Stay/Safari)
+// @name         link 4m (Groq) v4.6 (Stay/Safari)
 // @namespace    http://tampermonkey.net/
-// @version      4.4
+// @version      4.6
 // @description  v4 - Lấy URL từ "Bước 1: Copy link" (so sánh với ảnh), kéo chậm khi có .whatoncode (cả click 1 & 2), click "Click vào đây để tiếp tục" đúng 1 lần
 // @match        https://nhapma.com/*
 // @match        https://www.google.com/url*
@@ -40,6 +40,7 @@
     // Cấu hình kéo chậm khi có "Vui lòng chờ Xs"
     const SCROLL_INTERVAL_MS = 2000;  // cứ 2 giây kéo 1 lần
     const SCROLL_STEP_PX     = 100;   // mỗi lần kéo ~1 nấc chuột
+    const RELOAD_DELAY_MS    = 2000;  // đếm về 0 xong chờ thêm 2s rồi mới F5
 
     // ─── GROQ MODELS ──────────────────────────────────────────────────────
     const PRIORITY_VISION_MODELS = [
@@ -1447,6 +1448,31 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         return isDone();
     }
 
+    // Chờ ĐẾM NGƯỢC THẬT CỦA TRANG chạy hết (không dùng đồng hồ riêng của script).
+    // Trang có thể đếm chậm/đứng (Safari throttle, phải kéo đúng hướng...) nên bám theo số trên màn hình.
+    async function waitCountdownFinish(initialSec) {
+        const t0 = Date.now();
+        const maxMs = (initialSec * 3 + 90) * 1000;   // trần an toàn
+        let lastVal = initialSec, lastChange = Date.now(), goneSince = 0;
+        while (Date.now() - t0 < maxMs) {
+            const w = getWhatOnCountdown();
+            if (w) {
+                goneSince = 0;
+                if (w.seconds !== lastVal) { lastVal = w.seconds; lastChange = Date.now(); }
+                if (w.seconds <= 0) return true;   // về 0 là xong ngay
+                const stalled = Date.now() - lastChange;
+                showToast(`⏳ Trang còn ${w.seconds}s (${w.direction === 'up' ? 'kéo lên' : 'kéo xuống'})`
+                    + (stalled > 8000 ? `\n⚠️ Đếm đang đứng ${Math.round(stalled / 1000)}s` : ''));
+            } else {
+                if (!goneSince) goneSince = Date.now();
+                if (Date.now() - goneSince > 1000) return true;   // khối đếm biến mất = xong
+                showToast('Khối đếm ngược vừa biến mất, xác nhận...');
+            }
+            await workerSleep(500);
+        }
+        return false;
+    }
+
     async function clickOnTargetSite() {
         preventThrottling();
         _installForceRun(window);
@@ -1478,15 +1504,22 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         if (!secondClick) {
             // Lần 1: đọc countdown, chờ (watcher tự kéo), rồi reload
             sessionStorage.setItem(TARGET_STATE_KEY, 'clicked');
-            const ok1 = await waitAfterClick(() => !!(getWhatOnCountdown() || getCountdownData()), 240000);
-            let countdownSec = 0;
+            // CHỈ tin khối "Vui lòng chờ Xs"; [data-time] có thể là phần tử khác (gây F5 sớm)
+            // nên chỉ dùng làm dự phòng khi 15s sau click vẫn không thấy khối đếm.
+            const clickedAt = Date.now();
+            const ok1 = await waitAfterClick(
+                () => !!getWhatOnCountdown() || (Date.now() - clickedAt > 15000 && !!getCountdownData()), 240000);
             const w1 = getWhatOnCountdown();
-            if (w1) countdownSec = w1.seconds;
-            else { const f1 = getCountdownData(); if (f1) countdownSec = f1.sec; }
-            if (!ok1 || !countdownSec) { showToast('Không đọc được countdown!'); return; }
+            if (!ok1 || (!w1 && !getCountdownData())) { showToast('Không đọc được countdown!'); return; }
 
-            await workerSleep(countdownSec * 1000, remMs =>
-                showToast(`⏳ ${Math.ceil(remMs / 1000)}s...`));
+            if (w1) {
+                await waitCountdownFinish(w1.seconds);          // bám đếm ngược thật của trang
+            } else {
+                const f1 = getCountdownData();                  // dự phòng: đồng hồ [data-time]
+                await workerSleep(f1.sec * 1000, remMs => showToast(`⏳ ${Math.ceil(remMs / 1000)}s...`));
+            }
+            await workerSleep(RELOAD_DELAY_MS, remMs =>
+                showToast(`✅ Về 0 → F5 sau ${Math.ceil(remMs / 1000)}s...`));
             location.reload();
             return;
         }
