@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         link 4m (Groq) v4
+// @name         link 4m (Groq) v4.1 (Stay/Safari)
 // @namespace    http://tampermonkey.net/
-// @version      4.0
+// @version      4.1
 // @description  v4 - Lấy URL từ "Bước 1: Copy link" (so sánh với ảnh), kéo chậm khi có .whatoncode (cả click 1 & 2), click "Click vào đây để tiếp tục" đúng 1 lần
 // @match        https://nhapma.com/*
 // @match        https://www.google.com/url*
@@ -12,6 +12,12 @@
 // @grant        unsafeWindow
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
+// @grant        GM_getValue
+// @grant        GM_deleteValue
+// @grant        GM_openInTab
+// @grant        GM.getValue
+// @grant        GM.setValue
+// @grant        GM.openInTab
 // @run-at       document-start
 // @connect      api.groq.com
 // @connect      *
@@ -21,7 +27,7 @@
     'use strict';
 
     // ─── CONFIG ───────────────────────────────────────────────────────────
-    const GROQ_API_KEY    = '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';   // ← dán key mới (đã đổi) vào đây
+    const GROQ_API_KEY    = 'DAN_KEY_GROQ_MOI_VAO_DAY';   // ← dán key mới (đã đổi) vào đây
     const GROQ_BASE       = 'https://api.groq.com/openai/v1';
     const TARGET_SELECTOR = 'p.text-center[style*="padding-bottom:30px"] img[src*="https://img.link4m.net/uploads/advertiser/worigin/"]';
 
@@ -54,7 +60,16 @@
     const isOnLink4m  = /^(www\.)?link4m\.(?:net|org)$/i.test(host) && location.pathname.startsWith('/go/');
 
     // Tab phụ chỉ chạy flow LẤY MÃ khi window.name === TAB_NAME (tab do script mở)
-    const isForceRunTab = (window.name || '') === TAB_NAME;
+    const RUN_MARK = 'nm_run';
+    let _ssMark = false;
+    try { _ssMark = sessionStorage.getItem('nm_run_tab') === '1'; } catch (_) {}
+    const isForceRunTab = (window.name || '') === TAB_NAME
+                       || /[#&]nm_run\b/.test(location.hash)
+                       || _ssMark;
+    if (isForceRunTab) {
+        try { sessionStorage.setItem('nm_run_tab', '1'); } catch (_) {}
+        try { window.name = TAB_NAME; } catch (_) {}
+    }
     const isTargetPage = !isOnNhapma && !isOnLink4m
                       && !host.includes('google.com')
                       && isForceRunTab;
@@ -157,12 +172,54 @@
     // ─── GOOGLE REDIRECT ──────────────────────────────────────────────────
     if (host.includes('google.com') && location.pathname === '/url') {
         const real = new URLSearchParams(location.search).get('q');
-        if (real) { window.name = TAB_NAME; location.replace(real); }
+        if (real) { window.name = TAB_NAME; location.replace(real.includes('#') ? real : real + '#' + RUN_MARK); }
         return;
     }
 
     // ─── HELPERS ──────────────────────────────────────────────────────────
     const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+    // GM storage tương thích Stay (GM_* hoặc GM.*)
+    async function gmGet(key, def) {
+        try {
+            if (typeof GM_getValue === 'function') {
+                const v = GM_getValue(key, def);
+                return (v && typeof v.then === 'function') ? await v : v;
+            }
+            if (typeof GM !== 'undefined' && GM.getValue) return await GM.getValue(key, def);
+        } catch (_) {}
+        return def;
+    }
+    async function gmSet(key, val) {
+        try {
+            if (typeof GM_setValue === 'function') {
+                const r = GM_setValue(key, val);
+                if (r && typeof r.then === 'function') await r;
+                return;
+            }
+            if (typeof GM !== 'undefined' && GM.setValue) await GM.setValue(key, val);
+        } catch (_) {}
+    }
+
+    // Mở tab đích qua Google. Safari chặn window.open khi không phải do người dùng chạm,
+    // nên ưu tiên GM_openInTab (do extension mở, không bị chặn popup).
+    function openTargetTab(url) {
+        const gurl = 'https://www.google.com/url?q=' + encodeURIComponent(url);
+        try {
+            if (typeof GM_openInTab === 'function') {
+                GM_openInTab(gurl, { active: true, insert: true, setParent: true });
+                return true;
+            }
+        } catch (_) {}
+        try {
+            if (typeof GM !== 'undefined' && GM.openInTab) { GM.openInTab(gurl, false); return true; }
+        } catch (_) {}
+        try {
+            const w = window.open(gurl, TAB_NAME);
+            if (w) return true;
+        } catch (_) {}
+        return false;
+    }
 
     // workerSleep dùng Web Worker riêng — KHÔNG bị throttle khi tab bị phủ
     function workerSleep(ms, onTick) {
@@ -699,7 +756,12 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
             addURL(url);
             const autoBar = shell.querySelector('#ocr-autobar-nm');
             if (autoBar) { autoBar.style.display = 'block'; autoBar.textContent = 'Đang mở URL đã quét...'; }
-            window.open('https://www.google.com/url?q=' + encodeURIComponent(url), TAB_NAME);
+            if (!openTargetTab(url)) {
+                // Safari chặn popup → bắt người dùng chạm nút OPEN (chạm tay thì được phép mở)
+                if (openBtn) { openBtn.textContent = 'CHẠM OPEN'; openBtn.style.outline = '2px solid #00e676'; }
+                if (autoBar) autoBar.textContent = '⚠️ Safari chặn popup → chạm nút OPEN';
+                if (window._ocrUI) window._ocrUI.setStatus('⚠️ Safari chặn popup → chạm OPEN', 'err');
+            }
         };
         if (openBtn) openBtn.textContent = `AUTO (${secs}s)`;
         window._ocrAutoOpenTimer = setInterval(() => {
@@ -1001,7 +1063,8 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
             }
             setStatus(saved ? 'Saved & opened!' : 'Opened!', 'ok');
             addURL(url);
-            window.open('https://www.google.com/url?q=' + encodeURIComponent(url), TAB_NAME);
+            if (!openTargetTab(url)) { setStatus('Không mở được tab mới!', 'err'); return; }
+            shell.querySelector('#ocr-btn-open-nm').style.outline = '';
             autoBar.style.display = 'block'; autoBar.textContent = 'Chờ code từ tab phụ...';
         };
 
@@ -1034,6 +1097,16 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
                 if (setStatus) setStatus(`Code: ${newValue}`, 'ok');
                 autoFillCode(newValue, setStatus, autoBar);
             });
+        }
+        if (typeof GM_addValueChangeListener !== 'function') {
+            setInterval(async () => {
+                const v = await gmGet(CODE_KEY, '');
+                if (!v) return;
+                await gmSet(CODE_KEY, '');
+                if (autoBar) { autoBar.style.display = 'block'; autoBar.textContent = `Code: ${v}`; }
+                if (setStatus) setStatus(`Code: ${v}`, 'ok');
+                autoFillCode(v, setStatus, autoBar);
+            }, 1000);
         }
         window.addEventListener('storage', async e => {
             if (e.key !== CODE_KEY || !e.newValue) return;
@@ -1209,7 +1282,7 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
     function sendCodeToMenu(code) {
         if (!code) return;
         try { GM_setClipboard(code); } catch (_) {}
-        if (typeof GM_setValue === 'function') GM_setValue(CODE_KEY, code);
+        gmSet(CODE_KEY, code);
         try {
             if (window.opener && !window.opener.closed) window.opener.postMessage({ type: 'OCR_CODE', code }, '*');
         } catch (_) {}
@@ -1271,6 +1344,7 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         showToast(`Mã KM: ${code}\nĐã gửi về menu. Đóng tab sau 3s...`);
         await workerSleep(3000);
         window.close();
+        showToast(`Mã KM: ${code}\nĐã gửi. Quay lại tab link4m (tab này tự đóng được thì đóng tay)`);
     }
 
     // ─── ENTRY POINT ──────────────────────────────────────────────────────
