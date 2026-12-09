@@ -27,7 +27,7 @@
     'use strict';
 
     // ─── CONFIG ───────────────────────────────────────────────────────────
-    const GROQ_API_KEY    = 'DAN_KEY_GROQ_MOI_VAO_DAY';   // ← dán key mới (đã đổi) vào đây
+    const GROQ_API_KEY    = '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';   // ← dán key mới (đã đổi) vào đây
     const GROQ_BASE       = 'https://api.groq.com/openai/v1';
     const TARGET_SELECTOR = 'p.text-center[style*="padding-bottom:30px"] img[src*="https://img.link4m.net/uploads/advertiser/worigin/"]';
 
