@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         link 4m (Groq) v4.3 (Stay/Safari)
+// @name         link 4m (Groq) v4.4 (Stay/Safari)
 // @namespace    http://tampermonkey.net/
-// @version      4.3
+// @version      4.4
 // @description  v4 - Lấy URL từ "Bước 1: Copy link" (so sánh với ảnh), kéo chậm khi có .whatoncode (cả click 1 & 2), click "Click vào đây để tiếp tục" đúng 1 lần
 // @match        https://nhapma.com/*
 // @match        https://www.google.com/url*
@@ -818,7 +818,7 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         const getOrCreate = () => {
             if (overlayEl && document.body.contains(overlayEl)) return overlayEl;
             overlayEl = document.createElement('div'); overlayEl.id = 'nhapma-countdown-v1';
-            overlayEl.style.cssText = 'position:fixed;bottom:16px;right:16px;background:linear-gradient(135deg,#0d0d12,#13131c);border:1px solid rgba(255,102,0,.4);border-radius:12px;padding:10px 20px;font-family:"Orbitron",monospace;font-size:24px;font-weight:900;color:#ff6600;z-index:9999998;box-shadow:0 0 30px rgba(255,102,0,.25),inset 0 1px 0 rgba(255,102,0,.1);text-align:center;min-width:100px;display:none;text-shadow:0 0 15px rgba(255,102,0,.8);letter-spacing:2px;';
+            overlayEl.style.cssText = 'position:fixed;pointer-events:none;bottom:16px;right:16px;background:linear-gradient(135deg,#0d0d12,#13131c);border:1px solid rgba(255,102,0,.4);border-radius:12px;padding:10px 20px;font-family:"Orbitron",monospace;font-size:24px;font-weight:900;color:#ff6600;z-index:9999998;box-shadow:0 0 30px rgba(255,102,0,.25),inset 0 1px 0 rgba(255,102,0,.1);text-align:center;min-width:100px;display:none;text-shadow:0 0 15px rgba(255,102,0,.8);letter-spacing:2px;';
             document.body.appendChild(overlayEl); return overlayEl;
         };
         const tick = () => {
@@ -1223,26 +1223,48 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
     function simClick(el) {
         if (!el) return;
         try { el.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' }); } catch (_) {}
-        try { el.focus({ preventScroll: true }); } catch (_) {}
         const r = el.getBoundingClientRect();
         const x = r.left + r.width / 2, y = r.top + r.height / 2;
+
+        // Ngón tay thật chạm vào phần tử NẰM TRÊN CÙNG tại điểm đó (có thể là lớp phủ trong suốt),
+        // nên bắn sự kiện vào đó thay vì vào el.
+        let target = el;
+        try { const top = document.elementFromPoint(x, y); if (top) target = top; } catch (_) {}
+        try { target.focus && target.focus({ preventScroll: true }); } catch (_) {}
+
         const base = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, screenX: x, screenY: y, button: 0 };
         const fire = (type, Ctor, extra) => {
-            try { el.dispatchEvent(new Ctor(type, Object.assign({}, base, extra || {}))); } catch (_) {}
+            try { target.dispatchEvent(new Ctor(type, Object.assign({}, base, extra || {}))); } catch (_) {}
         };
-        fire('pointerover',  PointerEvent, { pointerType: 'touch', isPrimary: true });
-        fire('pointerdown',  PointerEvent, { pointerType: 'touch', isPrimary: true, buttons: 1 });
-        fire('mousedown',    MouseEvent,   { buttons: 1 });
-        fire('pointerup',    PointerEvent, { pointerType: 'touch', isPrimary: true });
-        fire('mouseup',      MouseEvent);
-        el.click();
+        const fireTouch = type => {
+            try {
+                const t = new Touch({ identifier: 1, target, clientX: x, clientY: y, pageX: x + scrollX, pageY: y + scrollY,
+                                      screenX: x, screenY: y, radiusX: 2, radiusY: 2, force: 1 });
+                const list = type === 'touchend' ? [] : [t];
+                target.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, composed: true,
+                                      touches: list, targetTouches: list, changedTouches: [t] }));
+            } catch (_) {}   // Safari có thể không cho tạo Touch → bỏ qua
+        };
+        const P = { pointerType: 'touch', isPrimary: true };
+        fire('pointerover', PointerEvent, P);
+        fire('pointerenter', PointerEvent, P);
+        fire('pointerdown', PointerEvent, Object.assign({ buttons: 1 }, P));
+        fireTouch('touchstart');
+        fire('pointerup', PointerEvent, P);
+        fireTouch('touchend');
+        fire('mouseover', MouseEvent);
+        fire('mousemove', MouseEvent);
+        fire('mousedown', MouseEvent, { buttons: 1 });
+        fire('mouseup', MouseEvent);
+        if (typeof target.click === 'function') target.click();
+        else fire('click', MouseEvent);
     }
 
     function showToast(msg) {
         let t = document.getElementById('nhapma-toast-v1');
         if (t) t.remove();
         t = document.createElement('div'); t.id = 'nhapma-toast-v1'; t.textContent = msg;
-        t.style.cssText = 'position:fixed;bottom:30px;left:50%;transform:translateX(-50%);background:linear-gradient(135deg,#0d0d1a,#12121f);border:1px solid rgba(255,102,0,.4);color:#ff6600;font-family:"Share Tech Mono",monospace;font-size:12px;padding:12px 24px;border-radius:12px;z-index:9999999;box-shadow:0 4px 32px rgba(0,0,0,.6);white-space:pre-line;text-align:center;line-height:1.7;backdrop-filter:blur(8px);min-width:200px;';
+        t.style.cssText = 'position:fixed;pointer-events:none;bottom:30px;left:50%;transform:translateX(-50%);background:linear-gradient(135deg,#0d0d1a,#12121f);border:1px solid rgba(255,102,0,.4);color:#ff6600;font-family:"Share Tech Mono",monospace;font-size:12px;padding:12px 24px;border-radius:12px;z-index:9999999;box-shadow:0 4px 32px rgba(0,0,0,.6);white-space:pre-line;text-align:center;line-height:1.7;backdrop-filter:blur(8px);min-width:200px;';
         document.body.appendChild(t);
         clearTimeout(t._timer);
         t._timer = setTimeout(() => { t.style.transition = 'opacity .4s'; t.style.opacity = '0'; setTimeout(() => t.remove(), 400); }, 4000);
@@ -1397,6 +1419,34 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         } catch (_) {}
     }
 
+    // Chờ sau khi click: nếu chưa có hiệu lực → click lại tối đa 3 lần,
+    // vẫn không được → làm nổi nút lên và nhờ NGƯỜI DÙNG chạm tay (sự kiện giả isTrusted=false có thể bị trang bỏ qua).
+    async function waitAfterClick(isDone, totalMs) {
+        let reclicks = 0, highlighted = null;
+        const t0 = Date.now();
+        const clearHL = () => { if (highlighted) { highlighted.style.outline = ''; highlighted.style.boxShadow = ''; highlighted = null; } };
+        while (Date.now() - t0 < totalMs) {
+            if (isDone()) { clearHL(); return true; }
+            const el = Date.now() - t0;
+            const btn = findLink4mGetCodeButton();
+            if (btn) {
+                if (reclicks < 3 && el > (reclicks + 1) * 5000) {
+                    reclicks++;
+                    showToast(`Chưa có phản hồi → click lại (${reclicks}/3)`);
+                    simClick(btn);
+                } else if (reclicks >= 3 && el > 20000) {
+                    highlighted = btn;
+                    btn.style.outline = '4px solid #00e676';
+                    btn.style.boxShadow = '0 0 24px 6px #00e676';
+                    showToast('👆 CHẠM TAY vào nút LẤY MÃ\n(trang không nhận click giả)\nChạm xong script tự làm tiếp');
+                }
+            } else clearHL();
+            await workerSleep(500);
+        }
+        clearHL();
+        return isDone();
+    }
+
     async function clickOnTargetSite() {
         preventThrottling();
         _installForceRun(window);
@@ -1428,20 +1478,12 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
         if (!secondClick) {
             // Lần 1: đọc countdown, chờ (watcher tự kéo), rồi reload
             sessionStorage.setItem(TARGET_STATE_KEY, 'clicked');
-            let countdownSec = 0, reclicks = 0;
-            for (let attempt = 0; attempt < 60; attempt++) {
-                const w = getWhatOnCountdown();
-                if (w) { countdownSec = w.seconds; break; }
-                const found = getCountdownData();
-                if (found) { countdownSec = found.sec; break; }
-                // 5s mà chưa có đếm ngược và nút vẫn còn → click chưa ăn, thử lại (tối đa 3 lần)
-                if (attempt > 0 && attempt % 10 === 0 && reclicks < 3) {
-                    const again = findLink4mGetCodeButton();
-                    if (again) { reclicks++; showToast(`Chưa thấy đếm ngược → click lại (${reclicks}/3)`); simClick(again); }
-                }
-                await workerSleep(500);
-            }
-            if (!countdownSec) { showToast('Không đọc được countdown!'); return; }
+            const ok1 = await waitAfterClick(() => !!(getWhatOnCountdown() || getCountdownData()), 240000);
+            let countdownSec = 0;
+            const w1 = getWhatOnCountdown();
+            if (w1) countdownSec = w1.seconds;
+            else { const f1 = getCountdownData(); if (f1) countdownSec = f1.sec; }
+            if (!ok1 || !countdownSec) { showToast('Không đọc được countdown!'); return; }
 
             await workerSleep(countdownSec * 1000, remMs =>
                 showToast(`⏳ ${Math.ceil(remMs / 1000)}s...`));
@@ -1451,6 +1493,7 @@ If no complete URL/domain is clearly visible, return exactly: NONE`;
 
         // Lần 2: watcher vẫn kéo nếu có countdown; chờ tới khi có Mã KM (tối đa ~150s)
         showToast('Đã click lần 2, đang chờ Mã KM...');
+        await waitAfterClick(() => !!(getWhatOnCountdown() || extractPromoCode()), 240000);
         let code = null;
         for (let attempt = 0; attempt < 300; attempt++) {
             code = extractPromoCode();
